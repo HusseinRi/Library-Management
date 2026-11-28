@@ -28,16 +28,7 @@ Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
 Route::post('/verify-reset-otp', [AuthController::class, 'verifyResetOtp']);
 Route::post('/reset-password', [AuthController::class, 'resetPassword']);
 
-/*
-|--------------------------------------------------------------------------
-| 2. مسارات العرض العامة والخاصة بالكتب (تُعنَون المسارات المحددة أولاً)
-|--------------------------------------------------------------------------
-*/
-// ✅ المسارات الصريحة للكتب يجب أن توضع قَبْل apiResource عشان ما يعتبرها ID
-Route::get('/booksSearch', [BookSearchController::class, 'index'])->name('books.search');
-Route::get('/books/best-sellers', [BookController::class, 'bestSellers'])->name('books.best-sellers');
-Route::get('/books/newest', [BookController::class, 'newest'])->name('books.newest');
-
+Route::apiResource('books', BookController::class)->only(['index', 'show']);
 Route::apiResource('categories', CategoryController::class)->only(['index', 'show']);
 Route::apiResource('authors', AuthorController::class)->only(['index', 'show']);
 Route::post('/stripe/webhook', [StripeWebhookController::class, 'handleWebhook']);
