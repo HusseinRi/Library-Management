@@ -9,44 +9,159 @@ use App\Http\Resources\BookResource;
 use App\Models\Book;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
-use App\Http\Requests\SearchFilterBook;
+use Illuminate\Support\Facades\DB;
+
 class BookController extends Controller
 {
     /**
      * Display a listing of the resource.
+     * يدعم pagination: ?page=&per_page=
      */
-
-    public function index(SearchFilterBook $request)
+    public function index(Request $request)
     {
-        $query = Book::with(['categories', 'authors']);
-        if ($request->filled('search')) {
-            $searchTerm = $request->input('search');
-            $query->where(function ($q) use ($searchTerm) {
-                $q->where('title', 'like', '%' . $searchTerm . '%')
-                  ->orWhere('isbn', '=', $searchTerm );
-            });
-        }
-        if ($request->filled('author')) {
-            $author = $request->input('author');
-            $query->whereHas('authors', function ($q) use ($author) {
-                $q->where('authors.name','like','%'. $author.'%');
-            });
-        }
-        if ($request->filled('category')) {
-            $category =  $request->input('category');
-            $query->whereHas('categories', function ($q) use ($category) {
-                $q->where('categories.name','like','%'. $category.'%');
-            });
-        }
-        if ($request->filled('price')) {
-            $query->where('price', '<=', $request->input('price'));
-        }
-        if ($request->filled('rating')) {
-            $query->where('rating', '>=', $request->input('rating'));
-        }
-        $books = $query->get();
-    return BookResource::collection($books);
+        $perPage = min((int) $request->query('per_page', 15), 100);
+        $books = Book::with(['categories', 'authors'])->latest()->paginate($perPage);
+        return BookResource::collection($books);
+    }
 
+    /**
+     * UC-015: الكتب الأكثر مبيعاً
+     * GET /api/books/best-sellers?limit=10
+     */
+    public function bestSellers(Request $request)
+    {
+        $limit = min((int) $request->query('limit', 10), 50);
+
+        $books = Book::with(['categories', 'authors'])
+            ->withCount([
+                'orderItems' => function ($q) {
+                    $q->whereHas('order', fn($o) => $o->where('status', 'paid'));
+                }
+            ])
+            ->having('order_items_count', '>', 0)
+            ->orderByDesc('order_items_count')
+            ->take($limit)
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'data' => BookResource::collection($books),
+        ], 200);
+    }
+
+    /**
+     * UC-018: أحدث الكتب
+     * GET /api/books/newest?limit=10
+     */
+    public function newest(Request $request)
+    {
+        $limit = min((int) $request->query('limit', 10), 50);
+
+        $books = Book::with(['categories', 'authors'])
+            ->latest()
+            ->take($limit)
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'data' => BookResource::collection($books),
+        ], 200);
+    }
+    public function store(StoreBookRequest $request)
+    {
+        $data = $request->validated();
+
+        // 1. صورة الغلاف
+        if ($request->hasFile('image')) {
+            $data['image'] = $request->file('image')->store('books/images', 'public');
+        }
+
+        // 2. ملف الكتاب (PDF/EPUB) - محمي
+        if ($request->hasFile('file_path')) {
+            $data['file_path'] = $request->file('file_path')->store('books/documents', 'local');
+        }
+
+        // 3. ملف الكتاب الصوتي الكامل - محمي
+        if ($request->hasFile('audio_file')) {
+            $data['audio_path'] = $request->file('audio_file')->store('books/audio', 'local');
+        }
+
+        // 4. ملف العينة الصوتية المجانية - عام
+        if ($request->hasFile('audio_sample')) {
+            $data['audio_sample_path'] = $request->file('audio_sample')->store('books/audio_samples', 'public');
+        }
+
+        $book = Book::create($data);
+
+        if ($request->has('category_id')) {
+            $book->categories()->sync($request->category_id);
+        }
+        if ($request->has('author_id')) {
+            $book->authors()->sync($request->author_id);
+        }
+
+        return new BookResource($book);
+    }
+
+    public function update(UpdateBookRequest $request, Book $book)
+    {
+        $data = $request->validated();
+
+        // تحديث الصورة
+        if ($request->hasFile('image')) {
+            if ($book->image)
+                Storage::disk('public')->delete($book->image);
+            $data['image'] = $request->file('image')->store('books/images', 'public');
+        }
+
+        // تحديث المستند
+        if ($request->hasFile('file_path')) {
+            if ($book->file_path)
+                Storage::disk('local')->delete($book->file_path);
+            $data['file_path'] = $request->file('file_path')->store('books/documents', 'local');
+        }
+
+        // تحديث الملف الصوتي الكامل
+        if ($request->hasFile('audio_file')) {
+            if ($book->audio_path)
+                Storage::disk('local')->delete($book->audio_path);
+            $data['audio_path'] = $request->file('audio_file')->store('books/audio', 'local');
+        }
+
+        // تحديث العينة الصوتية
+        if ($request->hasFile('audio_sample')) {
+            if ($book->audio_sample_path)
+                Storage::disk('public')->delete($book->audio_sample_path);
+            $data['audio_sample_path'] = $request->file('audio_sample')->store('books/audio_samples', 'public');
+        }
+
+        $book->update($data);
+
+        if ($request->has('category_id'))
+            $book->categories()->sync($request->category_id);
+        if ($request->has('author_id'))
+            $book->authors()->sync($request->author_id);
+
+        return new BookResource($book);
+    }
+
+    public function destroy(Book $book)
+    {
+        if ($book->image)
+            Storage::disk('public')->delete($book->image);
+        if ($book->file_path)
+            Storage::disk('local')->delete($book->file_path);
+        if ($book->audio_path)
+            Storage::disk('local')->delete($book->audio_path);
+        if ($book->audio_sample_path)
+            Storage::disk('public')->delete($book->audio_sample_path);
+
+        $book->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'تم حذف الكتاب بجميع ملفاته بنجاح.'
+        ], 200);
     }
     /**
      * Show the form for creating a new resource.
@@ -59,42 +174,15 @@ class BookController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(StoreBookRequest $request)
-    {
-        // 1. جلب البيانات التي تم فحصها وتمريرها (بدون الملفات بعد)
-        $data = $request->validated();
 
-        // 2. معالجة وتخزين صورة الغلاف (تذهب إلى storage/app/public/books/images)
-        if ($request->hasFile('image')) {
-            $data['image'] = $request->file('image')->store('books/images', 'public');
-        }
-
-        // 3. معالجة وتخزين ملف الكتاب (تذهب إلى storage/app/public/books/files)
-        if ($request->hasFile('file_path')) {
-            $data['file_path'] = $request->file('file_path')->store('books', 'public');
-        }
-
-        // 4. إنشاء الكتاب في قاعدة البيانات بالبيانات المكتملة
-        $book = Book::create($data);
-
-        // 5. ربط العلاقات في الجداول الوسيطة
-        $book->categories()->sync($request->category_id);
-        $book->authors()->sync($request->author_id);
-
-        // 6. إعادة الـ Resource
-        return new BookResource($book);
-    }
 
     /**
      * Display the specified resource.
      */
-    public function show(Book $book) // لاحظ أننا كتبنا اسم الموديل قبل المتغير
+    public function show(Book $book)
     {
-
         $book->load(['authors', 'categories']);
         return new BookResource($book);
-
-
     }
 
     /**
@@ -108,87 +196,90 @@ class BookController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdateBookRequest $request, Book $book)
-    {
-        $data = $request->validated();
 
-        // 1. معالجة صورة الغلاف الجديدة (إن وجدت)
-        if ($request->hasFile('image')) {
-            // حذف الصورة القديمة لتوفير المساحة
-            if ($book->image) {
-                Storage::disk('public')->delete($book->image);
-            }
-            $data['image'] = $request->file('image')->store('books/images', 'public');
-        }
-
-        // 2. معالجة ملف الكتاب الجديد (إن وجد)
-        if ($request->hasFile('file_path')) {
-            // حذف الملف القديم
-            if ($book->file_path) {
-                Storage::disk('public')->delete($book->file_path);
-            }
-            $data['file_path'] = $request->file('file_path')->store('books/files', 'public');
-        }
-
-        // 3. تحديث بيانات الكتاب
-        $book->update($data);
-
-        // 4. تحديث العلاقات
-        if ($request->has('category_id')) {
-            $book->categories()->sync($request->category_id);
-        }
-        if ($request->has('author_id')) {
-            $book->authors()->sync($request->author_id);
-        }
-
-        return new BookResource($book);
-    }
 
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Book $book)
-    {
-        // 1. حذف صورة الغلاف من مجلد التخزين العام إذا كانت موجودة
-        if ($book->image) {
-            Storage::disk('public')->delete($book->image);
-        }
 
-        // 2. حذف ملف الـ PDF من مجلد التخزين إذا كان موجوداً
-        if ($book->file_path) {
-            Storage::disk('public')->delete($book->file_path);
-        }
 
-        // 3. حذف سجل الكتاب من قاعدة البيانات
-        $book->delete();
-
-        // 4. إرجاع استجابة نجاح عملية الحذف
-        return response()->json([
-            'message' => 'تم حذف الكتاب والملفات المرتبطة به بنجاح.'
-        ], 200);
-    }
+    /**
+     * UC-007: عرض مكتبة المستخدم (الكتب المشتراة)
+     * GET /api/my-library
+     */
     public function myLibrary(Request $request)
     {
-
-        $myBooks = Book::whereHas('orders', function ($query) {
-
-            $query->whereIn('order_id', function ($subQuery) {
-                $subQuery->select('id')
-                    ->from('orders')
-                    ->where('user_id', auth()->id());
-            });
-        })->get();
+        $myBooks = Book::with(['categories', 'authors'])
+            ->whereHas('myBooks', function ($q) use ($request) {
+                $q->where('user_id', $request->user()->id);
+            })
+            ->latest()
+            ->get();
 
         return response()->json([
             'success' => true,
             'books_count' => $myBooks->count(),
-            'data' => $myBooks
+            'data' => BookResource::collection($myBooks)
         ], 200);
     }
+    /**
+     * UC-019: الكتب المقترحة للمستخدم بناءً على الاهتمامات والمشتريات والمفضلة
+     * GET /api/books/recommendations?limit=10
+     */
+    public function recommendations(Request $request)
+    {
+        $user = $request->user();
 
+        // 1. جلب تصنيفات التفضيلات الأولية
+        $preferredCategoryIds = $user->categories()->pluck('categories.id')->toArray();
 
+        // 2. جلب تصنيفات الكتب المشتراة
+        $purchasedCategoryIds = DB::table('book_categories')
+            ->join('order_items', 'book_categories.book_id', '=', 'order_items.book_id')
+            ->join('orders', 'order_items.order_id', '=', 'orders.id')
+            ->where('orders.user_id', $user->id)
+            ->pluck('book_categories.category_id')
+            ->toArray();
 
-    public function search(Request $request){
+        // 3. جلب تصنيفات كتب المفضلة
+        $favoriteCategoryIds = DB::table('book_categories')
+            ->join('favorites', 'book_categories.book_id', '=', 'favorites.book_id')
+            ->where('favorites.user_id', $user->id)
+            ->pluck('book_categories.category_id')
+            ->toArray();
+
+        // دمج كافة التصنيفات وحذف التكرار
+        $targetCategoryIds = array_unique(array_merge(
+            $preferredCategoryIds,
+            $purchasedCategoryIds,
+            $favoriteCategoryIds
+        ));
+
+        // 4. جلب معرفات (IDs) الكتب المشتراة لاستبعادها تماماً من النتيجة
+        $purchasedBookIds = DB::table('order_items')
+            ->join('orders', 'order_items.order_id', '=', 'orders.id')
+            ->where('orders.user_id', $user->id)
+            ->pluck('order_items.book_id')
+            ->toArray();
+
+        $query = Book::with(['categories', 'authors'])
+            ->whereNotIn('id', $purchasedBookIds); // استبعاد الكتب المشتراة
+
+        if (!empty($targetCategoryIds)) {
+            $placeholders = implode(',', array_fill(0, count($targetCategoryIds), '?'));
+
+            $query->select('books.*')
+                ->selectRaw('EXISTS (
+                SELECT 1 FROM book_categories 
+                WHERE book_categories.book_id = books.id 
+                AND book_categories.category_id IN (' . $placeholders . ')
+            ) as is_recommended', $targetCategoryIds)
+                ->orderByDesc('is_recommended')
+                ->orderByDesc('books.id');
+        } else {
+            $query->latest();
+        }
+
+        return BookResource::collection($query->paginate(15));
     }
-
 }

@@ -9,37 +9,55 @@ use App\Http\Requests\ResetPasswordRequest;
 use App\Http\Requests\VerifyOtpRequest;
 use App\Http\Resources\UserResource;
 use App\Models\User;
-use Hash;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Mail;
-use App\Mail\SendOtpMail;
+use Illuminate\Support\Facades\Mail; // 👈 استدعاء كلاس المراسلة الأساسي
+use App\Mail\SendOtpMail;             // 👈 استدعاء كلاس الإيميل الذي أنشأناه
 
 class AuthController extends Controller
 {
     public function register(RegisterRequest $request)
     {
-        // 1. معالجة وتخزين الصورة الشخصية
+        // 1. معالجة وتخزين الصورة الشخصية (إن وجدت)
         $profilePhoto = $request->hasFile('profile_photo')
             ? $request->file('profile_photo')->store('profile_photos', 'public')
             : null;
 
         // 2. توليد رمز OTP عشوائي من 6 أرقام
         $otp = rand(100000, 999999);
-        // 3. إنشاء المستخدم وحفظ حقول الـ OTP مباشرة
-        $user = User::create([
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => Hash::make($request->password),
-            'role' => 'user',
-            'profile_photo' => $profilePhoto,
-            'otp_code' => $otp,
-            'otp_expires_at' => now()->addMinutes(10),
-        ]);
 
-        // 🔥 4. إرسال الإيميل الحقيقي باستخدام صفحة الـ Blade المنسقة
+        // 3. البحث عن مستخدم موجود غير مفعّل، أو إنشاء مستخدم جديد
+        $user = User::where('email', $request->email)->first();
+
+        if ($user) {
+            // تحديث بيانات المستخدم الذي لم يفعّل حسابه بعد
+            $user->name = $request->name;
+            $user->password = Hash::make($request->password);
+            $user->role = $request->role ?? 'user';
+            if ($profilePhoto) {
+                $user->profile_photo = $profilePhoto;
+            }
+            $user->otp_code = $otp;
+            $user->otp_expires_at = now()->addMinutes(10);
+            $user->save();
+        } else {
+            // إنشاء مستخدم جديد بحالة غير مفعلة
+            $user = User::create([
+                'name' => $request->name,
+                'email' => $request->email,
+                'password' => Hash::make($request->password),
+                'role' => $request->role ?? 'user',
+                'profile_photo' => $profilePhoto,
+                'otp_code' => $otp,
+                'otp_expires_at' => now()->addMinutes(10),
+                'email_verified_at' => null,
+            ]);
+        }
+
+        // 4. إرسال الإيميل الحقيقي
         Mail::to($user->email)->send(new SendOtpMail($otp));
 
-        // 5. إرجاع الرد للفرونت إيند بدون توكن دخول (لحين تفعيل الحساب)
+        // 5. إرجاع الرد للفرونت إيند
         return response()->json([
             'message' => 'Registration successful. Please check your email for the OTP verification code.',
             'user' => new UserResource($user),
@@ -63,12 +81,20 @@ class AuthController extends Controller
             ], 403);
         }
 
-        // 4. إذا كان الحساب مؤكداً، نولد التوكن ونسمح بالدخول
+        // 4. منع الدخول إذا كان الحساب محظوراً (UC-013)
+        if ($user->status === 'blocked') {
+            return response()->json([
+                'message' => 'Your account has been blocked. Please contact support.'
+            ], 403);
+        }
+
+        // 6. إذا كان الحساب مؤكداً ونشطاً، نولد التوكن ونسمح بالدخول
         $token = $user->createToken('auth_token')->plainTextToken;
 
         return response()->json([
             'message' => 'Login successful',
             'token' => $token,
+            'has_preferences' => $user->categories()->exists(),
             'user' => new UserResource($user)
         ], 200);
     }
@@ -82,7 +108,7 @@ class AuthController extends Controller
         $user = User::where('email', $request->email)->first();
 
         // 2. الفحص الأول: مطابقة الكود (التحويل لـ string ضروري لتفادي مشكلة SQLite)
-        if ((string)$user->otp_code !== (string)$request->otp_code) {
+        if ((string) $user->otp_code !== (string) $request->otp_code) {
             return response()->json(['message' => 'The provided OTP code is incorrect.'], 422);
         }
 
@@ -103,6 +129,7 @@ class AuthController extends Controller
         return response()->json([
             'message' => 'Email verified successfully. You are now logged in.',
             'token' => $token,
+            'has_preferences' => $user->categories()->exists(),
             'user' => new UserResource($user),
         ], 200);
     }
@@ -153,7 +180,7 @@ class AuthController extends Controller
         }
 
         // مطابقة الكود (التحويل لـ string لتفادي مشكلة SQLite)
-        if ((string)$user->otp_code !== (string)$request->otp_code) {
+        if ((string) $user->otp_code !== (string) $request->otp_code) {
             return response()->json(['message' => 'The provided OTP code is incorrect.'], 422);
         }
 
@@ -179,7 +206,7 @@ class AuthController extends Controller
         }
 
         // فحص أمان أخير للتأكد من الكود والوقت (التحويل لـ string لتفادي مشكلة SQLite)
-        if ((string)$user->otp_code !== (string)$request->otp_code || now()->isAfter($user->otp_expires_at)) {
+        if ((string) $user->otp_code !== (string) $request->otp_code || now()->isAfter($user->otp_expires_at)) {
             return response()->json(['message' => 'Invalid or expired OTP code.'], 422);
         }
 
@@ -192,6 +219,25 @@ class AuthController extends Controller
 
         return response()->json([
             'message' => 'Password has been reset successfully. You can now login with your new password.'
+        ], 200);
+    }
+    /**
+     * حفظ أو تحديث التصنيفات المفضلة للمستخدم
+     * POST /api/user/preferences
+     */
+    public function setPreferences(Request $request)
+    {
+        $request->validate([
+            'category_ids' => 'required|array',
+            'category_ids.*' => 'exists:categories,id',
+        ]);
+
+        // ربط/تحديث التصنيفات بدون تكرار
+        $request->user()->categories()->sync($request->category_ids);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'User preferences updated successfully.',
         ], 200);
     }
 }

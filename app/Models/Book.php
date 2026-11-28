@@ -2,12 +2,15 @@
 
 namespace App\Models;
 
+use App\Filters\AbstractFilter;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Book extends Model
 {
-    use HasFactory;
+    use HasFactory, SoftDeletes;
 
     protected $fillable = [
         'title',
@@ -16,8 +19,19 @@ class Book extends Model
         'price',
         'file_path',
         'image',
-        'rating',         // 👈 أضفناه هنا لتفادي مشاكل الـ POST والـ Mass Assignment
-        'publish_date'   // 👈 أضفناه هنا لتفادي مشاكل الـ POST والـ Mass Assignment
+        'publish_date',
+        'audio_path',
+        'audio_sample_path',
+        'duration',
+        'language',
+        'file_type',
+    ];
+
+    /**
+     * تحويل الحقول تلقائياً إلى أنواعها البرمجية المناسبة
+     */
+    protected $casts = [
+        'publish_date' => 'date',
     ];
 
     public function categories()
@@ -30,9 +44,15 @@ class Book extends Model
         return $this->belongsToMany(Author::class, 'book_authors');
     }
 
+    public function orderItems()
+    {
+        return $this->hasMany(OrderItem::class, 'book_id');
+    }
+
+    /** @deprecated Use orderItems() instead */
     public function orders()
     {
-        return $this->hasMany(OrderItem::class);
+        return $this->orderItems();
     }
 
     public function ratings()
@@ -55,7 +75,8 @@ class Book extends Model
         return $this->hasMany(ReadingProgress::class);
     }
 
-    public function reviews() {
-    return $this->hasMany(Review::class);
-}
+    public function scopeFilter(Builder $builder, AbstractFilter $filter): Builder
+    {
+        return $filter->apply($builder);
+    }
 }

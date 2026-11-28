@@ -9,7 +9,18 @@ class Order extends Model
     protected $fillable = [
         'user_id',
         'total_price',
+        'status',
     ];
+
+    // Scopes مساعدة
+    public function scopePaid($query)
+    {
+        return $query->where('status', 'paid');
+    }
+    public function scopePending($query)
+    {
+        return $query->where('status', 'pending');
+    }
 
     public function user()
     {
