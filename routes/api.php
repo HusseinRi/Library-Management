@@ -23,11 +23,6 @@ Route::post('/forgot-password', [AuthController::class, 'forgotPassword']);
 Route::post('/verify-reset-otp', [AuthController::class, 'verifyResetOtp']);
 Route::post('/reset-password', [AuthController::class, 'resetPassword']);
 
-/*
-|--------------------------------------------------------------------------
-| 2. مسارات العرض العامة (Public Read-Only Routes)
-|--------------------------------------------------------------------------
-*/
 Route::apiResource('books', BookController::class)->only(['index', 'show']);
 Route::apiResource('categories', CategoryController::class)->only(['index', 'show']);
 Route::apiResource('authors', AuthorController::class)->only(['index', 'show']);
